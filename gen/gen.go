@@ -117,7 +117,14 @@ func (g *generator) service(s reflect.Type) (service, error) {
 			return svc, fmt.Errorf("%s.%s: %w", s, m.Name, err)
 		}
 
-		g.objects[out].Output = true
+		o := g.objects[out]
+		o.Output = true
+
+		for _, f := range o.Fields {
+			if f.Name == "Error" || strings.Split(f.JSON, ",")[0] == "error" {
+				return svc, fmt.Errorf("%s.%s: Error is reserved for RPC errors", out, f.Name)
+			}
+		}
 
 		svc.Methods = append(svc.Methods, method{m.Name, in, out})
 	}
