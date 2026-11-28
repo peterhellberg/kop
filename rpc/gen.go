@@ -164,35 +164,55 @@ type Server struct {
 	OnErr func(w http.ResponseWriter, r *http.Request, err error)
 }
 
+// defaultOnErr writes status 500 and a {"error": "..."} body.
+func defaultOnErr(w http.ResponseWriter, r *http.Request, err error) {
+	encode(w, r, http.StatusInternalServerError, struct {
+		Error string `json:"error"`
+	}{
+		Error: err.Error(),
+	})
+}
+
 // NewServer returns a Server with the default Basepath, NotFound and OnErr.
 func NewServer() *Server {
-	return &Server{
-		Basepath: "/rpc/",
-		routes:   make(map[string]http.Handler),
-		OnErr: func(w http.ResponseWriter, r *http.Request, err error) {
-			encode(w, r, http.StatusInternalServerError, struct {
-				Error string `json:"error"`
-			}{
-				Error: err.Error(),
-			})
-		},
-		NotFound: http.NotFoundHandler(),
+	s := &Server{Basepath: "/rpc/"}
+	s.init()
+
+	return s
+}
+
+// init fills in nil handlers and routes.
+func (s *Server) init() {
+	if s.routes == nil {
+		s.routes = make(map[string]http.Handler)
+	}
+	if s.NotFound == nil {
+		s.NotFound = http.NotFoundHandler()
+	}
+	if s.OnErr == nil {
+		s.OnErr = defaultOnErr
 	}
 }
 
 // Register routes POST requests for {Basepath}service.method to h.
 func (s *Server) Register(service, method string, h http.HandlerFunc) {
+	s.init()
 	s.routes[fmt.Sprintf("%s%s.%s", s.Basepath, service, method)] = h
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	notFound := s.NotFound
+	if notFound == nil {
+		notFound = http.NotFoundHandler()
+	}
+
 	if r.Method != http.MethodPost {
-		s.NotFound.ServeHTTP(w, r)
+		notFound.ServeHTTP(w, r)
 		return
 	}
 	h, ok := s.routes[r.URL.Path]
 	if !ok {
-		s.NotFound.ServeHTTP(w, r)
+		notFound.ServeHTTP(w, r)
 		return
 	}
 	h.ServeHTTP(w, r)
@@ -216,9 +236,12 @@ func encode(w http.ResponseWriter, r *http.Request, status int, v interface{}) e
 
 // decode reads a JSON request body of at most 1 MB into v.
 func decode(r *http.Request, v interface{}) error {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1024*1024))
+	body, err := io.ReadAll(io.LimitReader(r.Body, (1024*1024)+1))
 	if err != nil {
 		return fmt.Errorf("decode: read body: %w", err)
+	}
+	if len(body) > 1024*1024 {
+		return errors.New("decode: body too large")
 	}
 
 	if err := json.Unmarshal(body, v); err != nil {
@@ -291,20 +314,23 @@ func (s *ListClient) Add(ctx context.Context, r AddRequest) (*AddResponse, error
 	}
 	defer resp.Body.Close()
 
-	var response struct {
-		AddResponse
-		Error string `json:"error"`
-	}
-
-	data, err = io.ReadAll(resp.Body)
+	data, err = io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if err != nil {
 		return nil, fmt.Errorf("%w: List.Add: read response body", err)
 	}
 
-	if err := json.Unmarshal(data, &response); err != nil {
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("List.Add: (%d) %v", resp.StatusCode, string(data))
+	if resp.StatusCode != http.StatusOK {
+		var e struct {
+			Error string `json:"error"`
 		}
+		if err := json.Unmarshal(data, &e); err == nil && e.Error != "" {
+			return nil, errors.New(e.Error)
+		}
+		return nil, fmt.Errorf("List.Add: (%d) %v", resp.StatusCode, string(data))
+	}
+
+	var response AddResponse
+	if err := json.Unmarshal(data, &response); err != nil {
 		return nil, err
 	}
 
@@ -312,7 +338,7 @@ func (s *ListClient) Add(ctx context.Context, r AddRequest) (*AddResponse, error
 		return nil, errors.New(response.Error)
 	}
 
-	return &response.AddResponse, nil
+	return &response, nil
 }
 
 func (s *ListClient) Clear(ctx context.Context, r ClearRequest) (*ClearResponse, error) {
@@ -345,20 +371,23 @@ func (s *ListClient) Clear(ctx context.Context, r ClearRequest) (*ClearResponse,
 	}
 	defer resp.Body.Close()
 
-	var response struct {
-		ClearResponse
-		Error string `json:"error"`
-	}
-
-	data, err = io.ReadAll(resp.Body)
+	data, err = io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if err != nil {
 		return nil, fmt.Errorf("%w: List.Clear: read response body", err)
 	}
 
-	if err := json.Unmarshal(data, &response); err != nil {
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("List.Clear: (%d) %v", resp.StatusCode, string(data))
+	if resp.StatusCode != http.StatusOK {
+		var e struct {
+			Error string `json:"error"`
 		}
+		if err := json.Unmarshal(data, &e); err == nil && e.Error != "" {
+			return nil, errors.New(e.Error)
+		}
+		return nil, fmt.Errorf("List.Clear: (%d) %v", resp.StatusCode, string(data))
+	}
+
+	var response ClearResponse
+	if err := json.Unmarshal(data, &response); err != nil {
 		return nil, err
 	}
 
@@ -366,7 +395,7 @@ func (s *ListClient) Clear(ctx context.Context, r ClearRequest) (*ClearResponse,
 		return nil, errors.New(response.Error)
 	}
 
-	return &response.ClearResponse, nil
+	return &response, nil
 }
 
 func (s *ListClient) Items(ctx context.Context, r ItemsRequest) (*ItemsResponse, error) {
@@ -399,20 +428,23 @@ func (s *ListClient) Items(ctx context.Context, r ItemsRequest) (*ItemsResponse,
 	}
 	defer resp.Body.Close()
 
-	var response struct {
-		ItemsResponse
-		Error string `json:"error"`
-	}
-
-	data, err = io.ReadAll(resp.Body)
+	data, err = io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if err != nil {
 		return nil, fmt.Errorf("%w: List.Items: read response body", err)
 	}
 
-	if err := json.Unmarshal(data, &response); err != nil {
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("List.Items: (%d) %v", resp.StatusCode, string(data))
+	if resp.StatusCode != http.StatusOK {
+		var e struct {
+			Error string `json:"error"`
 		}
+		if err := json.Unmarshal(data, &e); err == nil && e.Error != "" {
+			return nil, errors.New(e.Error)
+		}
+		return nil, fmt.Errorf("List.Items: (%d) %v", resp.StatusCode, string(data))
+	}
+
+	var response ItemsResponse
+	if err := json.Unmarshal(data, &response); err != nil {
 		return nil, err
 	}
 
@@ -420,7 +452,7 @@ func (s *ListClient) Items(ctx context.Context, r ItemsRequest) (*ItemsResponse,
 		return nil, errors.New(response.Error)
 	}
 
-	return &response.ItemsResponse, nil
+	return &response, nil
 }
 
 func (s *ListClient) Remove(ctx context.Context, r RemoveRequest) (*RemoveResponse, error) {
@@ -453,20 +485,23 @@ func (s *ListClient) Remove(ctx context.Context, r RemoveRequest) (*RemoveRespon
 	}
 	defer resp.Body.Close()
 
-	var response struct {
-		RemoveResponse
-		Error string `json:"error"`
-	}
-
-	data, err = io.ReadAll(resp.Body)
+	data, err = io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if err != nil {
 		return nil, fmt.Errorf("%w: List.Remove: read response body", err)
 	}
 
-	if err := json.Unmarshal(data, &response); err != nil {
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("List.Remove: (%d) %v", resp.StatusCode, string(data))
+	if resp.StatusCode != http.StatusOK {
+		var e struct {
+			Error string `json:"error"`
 		}
+		if err := json.Unmarshal(data, &e); err == nil && e.Error != "" {
+			return nil, errors.New(e.Error)
+		}
+		return nil, fmt.Errorf("List.Remove: (%d) %v", resp.StatusCode, string(data))
+	}
+
+	var response RemoveResponse
+	if err := json.Unmarshal(data, &response); err != nil {
 		return nil, err
 	}
 
@@ -474,5 +509,5 @@ func (s *ListClient) Remove(ctx context.Context, r RemoveRequest) (*RemoveRespon
 		return nil, errors.New(response.Error)
 	}
 
-	return &response.RemoveResponse, nil
+	return &response, nil
 }

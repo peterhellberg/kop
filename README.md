@@ -89,7 +89,7 @@ where `Request` and `Response` are structs. `RPC` writes package `pkg` to `w`, c
 - `RegisterService` for adding an implementation to a `Server`, which handles `POST {Basepath}Service.Method`
 - A `ServiceClient` calling the same endpoints using an `RPC` (endpoint and `*http.Client`)
 - A copy of every struct reachable from the methods, with JSON tags
-- An `Error string` field (`json:"error,omitempty"`) on each response struct
+- An `Error string` field (`json:"error,omitempty"`) on each response struct. The name `Error` and the JSON name `error` are reserved in response definitions.
 
 JSON field names are the Go field names with the leading capital or initialism lowercased
 (`Items` → `items`, `ID` → `id`, `HTTPServer` → `httpServer`), unless the field has a `json` tag,

@@ -137,6 +137,17 @@ func TestClientErrors(t *testing.T) {
 			return s
 		}},
 		{name: "wrong basepath", path: "/other/", want: "(404)"},
+		{name: "non-200 JSON", wrap: func(*rpctest.Server) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				io.WriteString(w, `{"items":["stale"]}`)
+			})
+		}, want: "(503)"},
+		{name: "huge response", wrap: func(*rpctest.Server) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, `{"items":["`+strings.Repeat("x", 1<<20)+`"]}`)
+			})
+		}, want: "unexpected end of JSON input"},
 		{name: "canceled", ctx: canceled, want: context.Canceled.Error()},
 		{name: "before request", setup: stop, want: "stop"},
 	} {
@@ -170,7 +181,7 @@ func TestServer(t *testing.T) {
 		{name: "wire format", path: "/rpc/List.Add", body: `{"items":["Beer"]}`, code: 200, want: "{\n  \"items\": [\n    \"Beer\"\n  ]\n}"},
 		{name: "handler error", path: "/rpc/List.Items", list: fakeList{errors.New("out of milk")}, code: 500, want: `"error": "out of milk"`},
 		{name: "invalid json", path: "/rpc/List.Add", body: `{`, code: 500, want: "decode"},
-		{name: "body too large", path: "/rpc/List.Add", body: `{"items":["` + strings.Repeat("x", 1<<20) + `"]}`, code: 500, want: "decode"},
+		{name: "body too large", path: "/rpc/List.Add", body: `{"items":["` + strings.Repeat("x", 1<<20) + `"]}`, code: 500, want: "decode: body too large"},
 		{name: "GET", method: http.MethodGet, path: "/rpc/List.Items", code: 404},
 		{name: "unknown method", path: "/rpc/List.Nope", code: 404},
 		{name: "custom NotFound", path: "/rpc/List.Nope", wrap: gone, code: 410},
@@ -197,6 +208,46 @@ func TestServer(t *testing.T) {
 				t.Errorf("got %d %q, want %d containing %q", resp.StatusCode, body, tt.code, tt.want)
 			}
 		})
+	}
+}
+
+func TestZeroServer(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		list fakeList
+		want string
+	}{
+		{name: "success", list: fakeList{}},
+		{name: "error", list: fakeList{errors.New("out of milk")}, want: "out of milk"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &rpctest.Server{Basepath: "/rpc/"}
+			rpctest.RegisterList(s, tt.list)
+
+			ts := httptest.NewServer(s)
+			t.Cleanup(ts.Close)
+
+			_, err := rpctest.NewListClient(rpctest.New(ts.URL+"/rpc/")).Items(t.Context(), rpctest.ItemsRequest{})
+			if tt.want == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("err = %v, want containing %q", err, tt.want)
+			}
+		})
+	}
+
+	ts := httptest.NewServer(&rpctest.Server{})
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Get(ts.URL + "/rpc/List.Items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", resp.StatusCode)
 	}
 }
 

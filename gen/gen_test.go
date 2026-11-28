@@ -42,6 +42,12 @@ type (
 		H *htmltemplate.Template
 	}
 	ConflictSvc interface{ M(ConflictReq) Resp }
+	ErrorResp   struct{ Error string }
+	ErrorSvc    interface{ M(Req) ErrorResp }
+	ErrorTag    struct {
+		Message string `json:"error"`
+	}
+	ErrorTagSvc interface{ M(Req) ErrorTag }
 	Valid       interface{ M(Req) Resp }
 )
 
@@ -65,6 +71,8 @@ func TestRPCErrors(t *testing.T) {
 		{"interface field", []reflect.Type{reflect.TypeFor[IfaceSvc]()}, "IfaceReq.R: io.Reader: type not supported"},
 		{"named non-struct", []reflect.Type{reflect.TypeFor[NamedSvc]()}, "NamedReq.N: gen_test.Name: only structs can be declared"},
 		{"import conflict", []reflect.Type{reflect.TypeFor[ConflictSvc]()}, "package name template conflicts with"},
+		{"reserved error field", []reflect.Type{reflect.TypeFor[ErrorSvc]()}, "Error is reserved"},
+		{"reserved error tag", []reflect.Type{reflect.TypeFor[ErrorTagSvc]()}, "Error is reserved"},
 		{"mixed packages", []reflect.Type{reflect.TypeFor[Valid](), reflect.TypeFor[defs.List]()}, "services must be in the same package"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
